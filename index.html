@@ -70,9 +70,27 @@ body{font-family:system-ui,sans-serif;background:#f5f0e8;color:#1a1a1a;min-heigh
 .member-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:7px;border:1px solid var(--g2);margin-bottom:8px;background:var(--gray)}
 .spinner-sm{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,0.3);border-top-color:#fff;border-radius:50%;animation:spin 0.7s linear infinite;vertical-align:middle;margin-right:4px}
 @keyframes spin{to{transform:rotate(360deg)}}
+#signin{position:fixed;inset:0;background:#f5f0e8;display:flex;align-items:center;justify-content:center;z-index:200;padding:16px}
+#signin[hidden]{display:none}
+#signin form{background:#fff;border:1px solid var(--bdr);border-top:3px solid var(--y);border-radius:12px;padding:28px;width:380px;max-width:100%}
+#signin h1{font-size:19px;margin-bottom:6px}#signin p{font-size:13px;color:#666;line-height:1.5;margin-bottom:18px}
+#signin button{width:100%;padding:11px;margin-bottom:12px}#signin .google{background:#fff;border:1px solid var(--g2);color:var(--blk)}
+#signin .error{color:#b3261e;margin:4px 0 0;min-height:20px}
 </style>
 </head>
 <body>
+
+<div id="signin">
+  <form id="signin-form">
+    <h1>Wocult Task Board</h1>
+    <p>Sign in with your Wocult Intelligence account.</p>
+    <button class="btn google" type="button" id="signin-google">Continue with Google</button>
+    <div class="field"><label for="signin-email">Email</label><input id="signin-email" type="email" autocomplete="username" required></div>
+    <div class="field"><label for="signin-password">Password</label><input id="signin-password" type="password" autocomplete="current-password" required></div>
+    <button class="btn-save" type="submit">Sign in</button>
+    <p class="error" id="signin-error" role="alert"></p>
+  </form>
+</div>
 
 <div class="topbar">
   <div class="logo">
@@ -85,6 +103,7 @@ body{font-family:system-ui,sans-serif;background:#f5f0e8;color:#1a1a1a;min-heigh
   <div class="topbar-title">Task Board</div>
   <div class="topbar-actions">
     <span><span class="sync-dot syncing" id="sync-dot"></span><span class="sync-label" id="sync-label"><span class="spinner-sm"></span>Connecting...</span></span>
+    <button class="btn btn-ghost btn-sm" onclick="auth.signOut()">Sign out</button>
     <button class="btn btn-ghost btn-sm" onclick="openTeam()">Team</button>
     <button class="btn btn-primary btn-sm" onclick="openAdd()">+ Add Task</button>
   </div>
@@ -151,6 +170,8 @@ body{font-family:system-ui,sans-serif;background:#f5f0e8;color:#1a1a1a;min-heigh
   </div>
 </div>
 
+<script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-auth-compat.js"></script>
 <script>
 const PROJECT = 'wocult-tasks';
 const API_KEY = 'AIzaSyBg_ELUjlWMiFKzrykPm9O002tIA-TB1OY';
@@ -166,6 +187,20 @@ const LABELS = [
 ];
 
 let tasks={}, members={}, editId=null, selLabel=null, dragId=null;
+
+firebase.initializeApp({apiKey:API_KEY,authDomain:PROJECT+'.firebaseapp.com',projectId:PROJECT});
+const auth=firebase.auth();
+
+// Every request carries the signed-in person's token. The database rules decide who gets in.
+async function fsFetch(url,options={}){
+  const user=auth.currentUser;
+  if(!user) throw new Error('signed-out');
+  const headers={...options.headers,Authorization:'Bearer '+await user.getIdToken()};
+  const r=await fetch(url,{...options,headers});
+  if(r.status===401||r.status===403) throw new Error('no-access');
+  if(!r.ok) throw new Error('Request failed '+r.status);
+  return r;
+}
 
 // Firestore REST helpers
 function toFS(obj){
@@ -187,24 +222,24 @@ function fromFS(doc){
 }
 
 async function fsGet(col){
-  const r=await fetch(`${BASE}/${col}?key=${API_KEY}`);
+  const r=await fsFetch(`${BASE}/${col}?key=${API_KEY}`);
   const d=await r.json();
   if(!d.documents) return [];
   return d.documents.map(fromFS);
 }
 
 async function fsAdd(col,data){
-  const r=await fetch(`${BASE}/${col}?key=${API_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(toFS(data))});
+  const r=await fsFetch(`${BASE}/${col}?key=${API_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(toFS(data))});
   return fromFS(await r.json());
 }
 
 async function fsUpdate(col,id,data){
   const fields=Object.keys(data).map(k=>`updateMask.fieldPaths=${k}`).join('&');
-  await fetch(`${BASE}/${col}/${id}?${fields}&key=${API_KEY}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(toFS(data))});
+  await fsFetch(`${BASE}/${col}/${id}?${fields}&key=${API_KEY}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(toFS(data))});
 }
 
 async function fsDel(col,id){
-  await fetch(`${BASE}/${col}/${id}?key=${API_KEY}`,{method:'DELETE'});
+  await fsFetch(`${BASE}/${col}/${id}?key=${API_KEY}`,{method:'DELETE'});
 }
 
 function setSyncing(v){
@@ -231,9 +266,38 @@ async function loadAll(){
     render();
     setStatus('Live — synced');
   }catch(e){
-    setStatus('Offline',true);
+    if(e.message==='no-access') return denyAccess();
+    if(e.message!=='signed-out') setStatus('Offline',true);
   }
 }
+
+function showSignIn(message=''){
+  tasks={}; members={}; render();
+  closeModal(); document.getElementById('team-modal').style.display='none';
+  document.getElementById('signin-error').textContent=message;
+  document.getElementById('signin').hidden=false;
+}
+let signInMessage='';
+function denyAccess(){
+  signInMessage='This account does not have access. Ask a Wocult Intelligence admin.';
+  auth.signOut();
+}
+async function signIn(action){
+  document.getElementById('signin-error').textContent='';
+  try{ await action(); }
+  catch(e){
+    if(e.code==='auth/popup-closed-by-user'||e.code==='auth/cancelled-popup-request') return;
+    const wrong=['auth/wrong-password','auth/invalid-credential','auth/user-not-found','auth/invalid-login-credentials'];
+    document.getElementById('signin-error').textContent=wrong.includes(e.code)?'The email or password is incorrect.':
+      e.code==='auth/unauthorized-domain'?'Google sign-in is not set up for this site yet.':'Could not sign in. Please try again.';
+  }
+}
+document.getElementById('signin-google').onclick=()=>signIn(()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()));
+document.getElementById('signin-form').onsubmit=e=>{
+  e.preventDefault();
+  const email=document.getElementById('signin-email').value.trim(), field=document.getElementById('signin-password');
+  signIn(()=>auth.signInWithEmailAndPassword(email,field.value)).finally(()=>{field.value='';});
+};
 
 function render(){
   ['todo','progress','done'].forEach(col=>{
@@ -371,9 +435,19 @@ async function removeMember(id){
   setSyncing(true); await fsDel('members',id); setSyncing(false);
 }
 
+// A failed save shows a message. The next refresh restores what is really stored.
+window.addEventListener('unhandledrejection',e=>{
+  if(e.reason?.message==='no-access') denyAccess();
+  else if(auth.currentUser) setStatus('Could not save. Please try again.',true);
+});
+
 // Auto-refresh every 10 seconds
-setInterval(loadAll, 10000);
-loadAll();
+setInterval(()=>{ if(auth.currentUser) loadAll(); }, 10000);
+auth.onAuthStateChanged(user=>{
+  if(!user){ showSignIn(signInMessage); signInMessage=''; return; }
+  document.getElementById('signin').hidden=true;
+  loadAll();
+});
 </script>
 </body>
 </html>
